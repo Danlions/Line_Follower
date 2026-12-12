@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Line Follower Fire-Fighter — Command & Calibration Dashboard</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="styles.css?v=4" />
+</head>
+<body>
+  <!-- TOP HEADER -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">🔥</div>
+      <div>
+        <h1>Line Follower Fire-Fighter</h1>
+        <p class="subtitle">3-Zone Vision Auto-Mission • Manual RC • PID &amp; U-Turn Calibration</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="conn-box">
+        <span id="connDot" class="dot offline"></span>
+        <span id="connText">Terputus</span>
+        <select id="transportSelect" title="Pilih Protokol Koneksi">
+          <option value="mqtt" selected>MQTT (Auto)</option>
+          <option value="http">HTTP (Direct IP)</option>
+        </select>
+        <input id="espIpInput" type="text" value="linefollower.local" title="IP ESP32 (jika mode HTTP)" style="display:none;" />
+        <span id="mqttBrokerBadge" class="hint" style="font-family:monospace;">Broker: :1883</span>
+        <button id="btnReconnect" class="btn btn-sm btn-ghost">Sync</button>
+      </div>
+
+      <div class="mode-pill-wrap">
+        <span class="label-xs">MODE ROBOT</span>
+        <span id="robotModeBadge" class="mode-badge mode-IDLE">IDLE</span>
+      </div>
+
+      <button id="btnEmergencyStop" class="btn btn-danger btn-estop" title="Shortcut: Spasi">
+        ⛔ EMERGENCY STOP
+      </button>
+    </div>
+  </header>
+
+  <!-- MISSION STEPPER -->
+  <section class="mission-bar">
+    <div class="step" data-step="IDLE">
+      <span class="step-num">1</span>
+      <span class="step-label">Standby Start</span>
+    </div>
+    <div class="step-arrow">→</div>
+    <div class="step" data-step="AUTO_GO">
+      <span class="step-num">2</span>
+      <span class="step-label">Ikut Garis ke Api</span>
+    </div>
+    <div class="step-arrow">→</div>
+    <div class="step" data-step="EXTINGUISH">
+      <span class="step-num">3</span>
+      <span class="step-label">Padamkan 3 Lilin</span>
+    </div>
+    <div class="step-arrow">→</div>
+    <div class="step" data-step="UTURN">
+      <span class="step-num">4</span>
+      <span class="step-label">Putar Balik 180°</span>
+    </div>
+    <div class="step-arrow">→</div>
+    <div class="step" data-step="AUTO_RETURN">
+      <span class="step-num">5</span>
+      <span class="step-label">Kembali ke Start</span>
+    </div>
+    <div class="mission-meta">
+      <span id="missionTimerText">Misi terakhir: —</span>
+    </div>
+  </section>
+
+  <!-- MAIN WORKSPACE -->
+  <main class="layout">
+    <!-- LEFT COLUMN: 3-ZONE CAMERA & FIRE VISION -->
+    <section class="col-left">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Kamera Deteksi Api — 3 Sisi (Kiri • Tengah • Kanan)</h2>
+            <p class="hint">Posisikan laptop di depan 3 lilin. Robot otomatis jalan saat api terdeteksi &amp; kembali ke start saat semua padam.</p>
+          </div>
+          <div class="cam-actions">
+            <select id="cameraSelect" title="Pilih Kamera"></select>
+            <button id="btnToggleCam" class="btn btn-primary btn-sm">▶ Mulai Kamera</button>
+          </div>
+        </div>
+
+        <!-- AUTO MISSION & MIRROR BAR -->
+        <div class="vision-toggles">
+          <label class="switch-label">
+            <input type="checkbox" id="chkAutoMission" />
+            <span class="switch"></span>
+            <span><strong>Auto-Mission</strong> (Kamera picu robot otomatis)</span>
+          </label>
+          <label class="switch-label" title="Aktifkan jika laptop menghadap robot (kiri kamera = kanan robot)">
+            <input type="checkbox" id="chkMirrorRobot" checked />
+            <span class="switch"></span>
+            <span>Mirror Kiri↔Kanan ke Robot</span>
+          </label>
+          <label class="switch-label">
+            <input type="checkbox" id="chkShowMask" checked />
+            <span class="switch"></span>
+            <span>Overlay Piksel Api</span>
+          </label>
+        </div>
+
+        <!-- VIDEO + OVERLAY CANVAS -->
+        <div class="video-stage">
+          <video id="videoEl" autoplay playsinline muted style="display:none;"></video>
+          <canvas id="visionCanvas" width="640" height="360"></canvas>
+          <div id="camPlaceholder" class="cam-placeholder">
+            <div class="placeholder-icon">📷</div>
+            <div>Klik <strong>Mulai Kamera</strong> untuk mengaktifkan deteksi api 3 sisi</div>
+            <div class="hint">Atau gunakan tombol <strong>Simulasi Api</strong> di bawah untuk tes tanpa kamera</div>
+          </div>
+        </div>
+
+        <!-- 3-ZONE STATUS CARDS -->
+        <div class="zones-grid">
+          <div class="zone-card" id="zoneCardL">
+            <div class="zone-title">SISI KIRI <span class="zone-sub" id="zoneMapL">(Robot: Kanan)</span></div>
+            <div class="zone-state" id="zoneStateL">PADAM</div>
+            <div class="zone-bar-bg"><div class="zone-bar-fill" id="zoneBarL"></div></div>
+            <div class="zone-pct" id="zonePctL">0.00%</div>
+          </div>
+          <div class="zone-card" id="zoneCardC">
+            <div class="zone-title">SISI TENGAH <span class="zone-sub">(Robot: Tengah)</span></div>
+            <div class="zone-state" id="zoneStateC">PADAM</div>
+            <div class="zone-bar-bg"><div class="zone-bar-fill" id="zoneBarC"></div></div>
+            <div class="zone-pct" id="zonePctC">0.00%</div>
+          </div>
+          <div class="zone-card" id="zoneCardR">
+            <div class="zone-title">SISI KANAN <span class="zone-sub" id="zoneMapR">(Robot: Kiri)</span></div>
+            <div class="zone-state" id="zoneStateR">PADAM</div>
+            <div class="zone-bar-bg"><div class="zone-bar-fill" id="zoneBarR"></div></div>
+            <div class="zone-pct" id="zonePctR">0.00%</div>
+          </div>
+        </div>
+
+        <!-- SIMULATION & MISSION OVERRIDE -->
+        <div class="sim-bar">
+          <div class="sim-group">
+            <span class="label-xs">SIMULASI API (TES):</span>
+            <button class="btn btn-sm btn-outline sim-btn" data-sim="L">🔥 Sim Kiri</button>
+            <button class="btn btn-sm btn-outline sim-btn" data-sim="C">🔥 Sim Tengah</button>
+            <button class="btn btn-sm btn-outline sim-btn" data-sim="R">🔥 Sim Kanan</button>
+            <button id="btnSimClear" class="btn btn-sm btn-ghost">✓ Padam Semua</button>
+          </div>
+          <div class="sim-group">
+            <button id="btnForceStartMission" class="btn btn-sm btn-success">🚀 Mulai Misi</button>
+            <button id="btnForceReturn" class="btn btn-sm btn-warn">↩ Pulang ke Start</button>
+          </div>
+        </div>
+
+        <!-- VISION CALIBRATION -->
+        <details class="vision-cal" open>
+          <summary>Kalibrasi Deteksi Api &amp; Pembagian 3 Sisi Kamera (Info Fungsi)</summary>
+          <div class="cal-grid">
+            <div class="field">
+              <label>Batas Kiri | Tengah (<span id="valSplit1">33</span>%)</label>
+              <input type="range" id="vSplit1" min="15" max="45" value="33" />
+              <span class="cal-info">ℹ️ Menggeser garis pemisah antara zona Kiri dan Tengah pada kamera.</span>
+            </div>
+            <div class="field">
+              <label>Batas Tengah | Kanan (<span id="valSplit2">67</span>%)</label>
+              <input type="range" id="vSplit2" min="55" max="85" value="67" />
+              <span class="cal-info">ℹ️ Menggeser garis pemisah antara zona Tengah dan Kanan pada kamera.</span>
+            </div>
+            <div class="field">
+              <label>Crop Atas ROI (<span id="valRoiTop">10</span>%)</label>
+              <input type="range" id="vRoiTop" min="0" max="60" value="10" />
+              <span class="cal-info">ℹ️ Memotong bagian atas kamera agar lampu ruangan/plafon tidak terbaca sebagai api.</span>
+            </div>
+            <div class="field">
+              <label>Crop Bawah ROI (<span id="valRoiBottom">95</span>%)</label>
+              <input type="range" id="vRoiBottom" min="40" max="100" value="95" />
+              <span class="cal-info">ℹ️ Memotong bagian bawah kamera agar pantulan cahaya di lantai tidak terbaca.</span>
+            </div>
+            <div class="field">
+              <label>Min Kecerahan Api (<span id="valBright">215</span>)</label>
+              <input type="range" id="vBright" min="140" max="252" value="215" />
+              <span class="cal-info">ℹ️ Ambang terang piksel api (naikkan jika ruangan terlalu terang, turunkan jika api redup).</span>
+            </div>
+            <div class="field">
+              <label>Min Kehangatan R-B (<span id="valWarmth">55</span>)</label>
+              <input type="range" id="vWarmth" min="10" max="160" value="55" />
+              <span class="cal-info">ℹ️ Selisih warna Merah vs Biru (naikkan agar lampu putih tidak dikira api).</span>
+            </div>
+            <div class="field">
+              <label>Min Area Zona (<span id="valMinArea">0.35</span>%)</label>
+              <input type="range" id="vMinArea" min="0.05" max="5.0" step="0.05" value="0.35" />
+              <span class="cal-info">ℹ️ Persentase minimal piksel api di tiap zona agar status zona dianggap NYALA.</span>
+            </div>
+            <div class="field">
+              <label>Konfirmasi Api / Padam (<span id="valDebounce">600</span> / <span id="valClearMs">1500</span> ms)</label>
+              <div class="dual-input">
+                <input type="number" id="vDebounce" min="100" max="5000" step="100" value="600" />
+                <input type="number" id="vClearMs" min="300" max="8000" step="100" value="1500" />
+              </div>
+              <span class="cal-info">ℹ️ Kiri: lama api bertahan sebelum robot jalan. Kanan: jeda yakin semua padam sebelum pulang.</span>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN: LIVE TELEMETRY + CONTROL/CALIBRATION TABS -->
+    <section class="col-right">
+      <!-- LIVE TELEMETRY CARD -->
+      <div class="card telemetry-card">
+        <div class="card-header compact">
+          <h2>Telemetri Sensor &amp; Aktuator</h2>
+          <span id="telemetryMeta" class="hint">Uptime: 0s • Latency: —</span>
+        </div>
+
+        <div class="tele-grid">
+          <!-- Line Sensors -->
+          <div class="tele-block">
+            <div class="label-xs">SENSOR GARIS (OUT1 → OUT5)</div>
+            <div class="line-sensors">
+              <div class="ls-box" id="ls0">S1</div>
+              <div class="ls-box" id="ls1">S2</div>
+              <div class="ls-box" id="ls2">S3</div>
+              <div class="ls-box" id="ls3">S4</div>
+              <div class="ls-box" id="ls4">S5</div>
+            </div>
+            <div class="pid-meter">
+              <span class="hint">PID Err: <strong id="pidErrVal">0.00</strong></span>
+              <div class="pid-track"><div id="pidDot" class="pid-dot"></div></div>
+              <span class="hint">Dir: <strong id="lastDirVal">0</strong></span>
+            </div>
+          </div>
+
+          <!-- Onboard Flame Sensors -->
+          <div class="tele-block">
+            <div class="label-xs">SENSOR API ONBOARD ESP32</div>
+            <div class="flame-sensors">
+              <div class="fl-box" id="fl0">FLAME L</div>
+              <div class="fl-box" id="fl1">FLAME C</div>
+              <div class="fl-box" id="fl2">FLAME R</div>
+            </div>
+            <div class="actuator-row">
+              <span class="act-pill" id="actMotorL">ML: 0</span>
+              <span class="act-pill" id="actMotorR">MR: 0</span>
+              <span class="act-pill" id="actFan">KIPAS: OFF</span>
+              <span class="act-pill" id="actLights">LAMPU: OFF</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TABBED PANEL: MANUAL | CALIBRATION | LOGS -->
+      <div class="card tabs-card">
+        <div class="tabs-header">
+          <button class="tab-btn active" data-tab="manual">🎮 Kontrol Manual</button>
+          <button class="tab-btn" data-tab="calibration">⚙️ Kalibrasi Robot</button>
+          <button class="tab-btn" data-tab="logs">📋 Log Aktivitas</button>
+        </div>
+
+        <!-- TAB 1: MANUAL CONTROL -->
+        <div class="tab-pane active" id="tab-manual">
+          <div class="manual-layout">
+            <div class="dpad-wrap">
+              <div class="dpad">
+                <button class="dpad-btn" data-dir="fl" title="Belok Kiri Maju">↖</button>
+                <button class="dpad-btn primary" data-dir="fwd" title="Maju (W / ↑)">▲</button>
+                <button class="dpad-btn" data-dir="fr" title="Belok Kanan Maju">↗</button>
+
+                <button class="dpad-btn primary" data-dir="left" title="Putar Kiri (A / ←)">◀</button>
+                <button class="dpad-btn stop" data-dir="stop" title="Stop (Spasi)">■</button>
+                <button class="dpad-btn primary" data-dir="right" title="Putar Kanan (D / →)">▶</button>
+
+                <button class="dpad-btn" data-dir="bl" title="Mundur Kiri">↙</button>
+                <button class="dpad-btn primary" data-dir="back" title="Mundur (S / ↓)">▼</button>
+                <button class="dpad-btn" data-dir="br" title="Mundur Kanan">↘</button>
+              </div>
+              <label class="switch-label kb-toggle">
+                <input type="checkbox" id="chkKeyboard" checked />
+                <span class="switch"></span>
+                <span>Kontrol Keyboard (WASD / Panah, F=Kipas, Spasi=Stop)</span>
+              </label>
+            </div>
+
+            <div class="manual-side">
+              <div class="field">
+                <label>Kecepatan Manual (<span id="valManualSpd">175</span>)</label>
+                <input type="range" id="manualSpeed" min="80" max="255" value="175" />
+              </div>
+              <div class="field">
+                <label>Kecepatan Putar (<span id="valManualTurn">150</span>)</label>
+                <input type="range" id="manualTurn" min="70" max="240" value="150" />
+              </div>
+
+              <div class="label-xs" style="margin-top:8px;">AKTUATOR</div>
+              <div class="btn-grid-2">
+                <button id="btnToggleFan" class="btn btn-outline">🌀 Kipas: OFF</button>
+                <button id="btnToggleLights" class="btn btn-outline">💡 Lampu: OFF</button>
+                <button id="btnToggleBlue" class="btn btn-outline">🔵 LED Biru: OFF</button>
+                <button id="btnBeep" class="btn btn-outline">🔔 Tes Buzzer</button>
+              </div>
+
+              <div class="label-xs" style="margin-top:10px;">AKSI &amp; TES CEPAT</div>
+              <div class="btn-grid-2">
+                <button id="btnManualLine" class="btn btn-primary">▶ Line Follower</button>
+                <button id="btnTestStraight" class="btn btn-ghost">📏 Tes Lurus 2dtk</button>
+                <button id="btnTestUTurn" class="btn btn-ghost">🔄 Tes U-Turn 180°</button>
+                <button id="btnTestFlameCal" class="btn btn-warn" title="Robot ikut garis &amp; langsung berhenti total jika ada api">🛑 Tes Kalibrasi Api</button>
+                <button id="btnTestExtinguish" class="btn btn-ghost" style="grid-column: span 2;">🧯 Tes Pemadaman Penuh (Stop → Sapu → Kipas)</button>
+              </div>
+            </div>
+          </div>
+          <p class="hint" style="margin-top:10px;">
+            ℹ️ Tombol push fisik di robot (GPIO 12) tetap aktif kapan saja: tekan saat diam untuk jalan manual, tekan saat bergerak untuk langsung berhenti.
+          </p>
+        </div>
+
+        <!-- TAB 2: ROBOT CALIBRATION -->
+        <div class="tab-pane" id="tab-calibration">
+          <div class="cal-actions-top">
+            <button id="btnLoadCfg" class="btn btn-sm btn-ghost">↻ Muat dari ESP32</button>
+            <button id="btnApplyCfg" class="btn btn-sm btn-primary">✓ Terapkan (RAM)</button>
+            <button id="btnSaveCfg" class="btn btn-sm btn-success">💾 Simpan ke Flash</button>
+            <button id="btnResetCfg" class="btn btn-sm btn-danger">↺ Reset Default</button>
+          </div>
+
+          <div class="cal-sections">
+            <!-- Flame Sensor & Stop-on-Flame Calibration -->
+            <div class="cal-group flame-cal-group">
+              <div class="row-between">
+                <h3>🔥 Kalibrasi Api (Berhenti Dulu Saat Ada Api)</h3>
+                <button type="button" id="btnCalFlameStop" class="btn btn-sm btn-warn">🛑 Uji Berhenti Saat Ada Api</button>
+              </div>
+              <p class="hint" style="margin-bottom:8px;">
+                Saat sensor api mendeteksi nyala lilin, robot <b>berhenti total dulu</b> selama jeda di bawah sebelum memutar badan &amp; menyalakan kipas. Gunakan tombol <b>Uji Berhenti</b> untuk tes sensitivitas sensor (robot langsung diam tanpa menyalakan kipas).
+              </p>
+              <div class="cal-grid">
+                <div class="field">
+                  <label>Kecepatan Kipas (80 – 255 MAX)</label>
+                  <input type="number" id="cfgFanSpeed" step="5" min="80" max="255" value="255" />
+                  <span class="cal-info">ℹ️ Kekuatan tiupan kipas pemadam (255 = 100% daya maksimal penuh).</span>
+                </div>
+                <div class="field">
+                  <label>Fan After Padam (ms)</label>
+                  <input type="number" id="cfgFanAfterMs" step="100" min="200" max="15000" value="2000" />
+                  <span class="cal-info">ℹ️ Waktu kipas tetap meniup setelah semua sensor &amp; kamera tidak melihat api.</span>
+                </div>
+                <div class="field">
+                  <label>Rem Aktif Saat Ada Api (ms)</label>
+                  <input type="number" id="cfgFlameBrakeMs" step="10" min="0" max="400" value="60" />
+                  <span class="cal-info">ℹ️ Durasi pulsa rem mundur singkat begitu api terdeteksi agar robot tidak meluncur/bablas.</span>
+                </div>
+                <div class="field">
+                  <label>Kekuatan Rem Api (0 – 255)</label>
+                  <input type="number" id="cfgFlameBrakePower" step="10" min="0" max="255" value="160" />
+                  <span class="cal-info">ℹ️ Tenaga pengereman mundur sesaat ketika api pertama kali terlihat.</span>
+                </div>
+                <div class="field">
+                  <label>Jeda Berhenti Total (ms)</label>
+                  <input type="number" id="cfgFlameStopMs" step="50" min="0" max="5000" value="800" />
+                  <span class="cal-info">ℹ️ Durasi robot diam total setelah rem sebelum mulai maju/memutar/menyalakan kipas.</span>
+                </div>
+                <div class="field">
+                  <label>Polaritas Sensor Api</label>
+                  <select id="cfgFlameActiveLow">
+                    <option value="true">Api Aktif = LOW (0)</option>
+                    <option value="false">Api Aktif = HIGH (1)</option>
+                  </select>
+                  <span class="cal-info">ℹ️ Logika sensor api (umumnya LOW = 0 saat melihat api). Cek nilai RAW di atas.</span>
+                </div>
+                <div class="field">
+                  <label>Maju Mendekat ke Api (ms)</label>
+                  <input type="number" id="cfgFlameApproachMs" step="50" min="0" max="2000" value="0" />
+                  <span class="cal-info">ℹ️ Durasi robot maju mendekati lilin setelah berhenti (0 = tidak maju, isi 150–400ms jika terlalu jauh).</span>
+                </div>
+                <div class="field">
+                  <label>Kecepatan Maju ke Api (50 – 255)</label>
+                  <input type="number" id="cfgFlameApproachSpeed" step="10" min="50" max="255" value="130" />
+                  <span class="cal-info">ℹ️ Kecepatan motor saat maju mendekati lilin sebelum menyapu &amp; memadamkan.</span>
+                </div>
+                <div class="field">
+                  <label>Sweep Speed (Belok ke Api)</label>
+                  <input type="number" id="cfgSweepSpeed" min="50" max="255" value="125" />
+                  <span class="cal-info">ℹ️ Kecepatan putar badan untuk mengarahkan kipas ke api kiri/kanan.</span>
+                </div>
+                <div class="field">
+                  <label>Ekstra Belok ke Tengah (ms)</label>
+                  <input type="number" id="cfgFlameCenterHoldMs" step="20" min="0" max="500" value="120" />
+                  <span class="cal-info">ℹ️ Tambahan waktu putar setelah sensor tengah kena agar kipas pas di sumbu lilin.</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Motor Balance -->
+            <div class="cal-group">
+              <h3>⚖️ Balance Roda (Motor Gain)</h3>
+              <p class="hint">Jika tes lurus serong ke kanan → turunkan Left Gain. Serong ke kiri → turunkan Right Gain.</p>
+              <div class="cal-grid">
+                <div class="field">
+                  <label>Left Gain (0.50 – 1.50)</label>
+                  <div class="stepper-input">
+                    <button type="button" class="btn btn-sm btn-ghost" data-nudge="cfgLeftGain" data-delta="-0.02">-0.02</button>
+                    <input type="number" id="cfgLeftGain" step="0.01" min="0.5" max="1.5" value="1.00" />
+                    <button type="button" class="btn btn-sm btn-ghost" data-nudge="cfgLeftGain" data-delta="0.02">+0.02</button>
+                  </div>
+                  <span class="cal-info">ℹ️ Pengali tenaga motor kiri agar tarikan roda kiri seimbang dengan kanan.</span>
+                </div>
+                <div class="field">
+                  <label>Right Gain (0.50 – 1.50)</label>
+                  <div class="stepper-input">
+                    <button type="button" class="btn btn-sm btn-ghost" data-nudge="cfgRightGain" data-delta="-0.02">-0.02</button>
+                    <input type="number" id="cfgRightGain" step="0.01" min="0.5" max="1.5" value="1.00" />
+                    <button type="button" class="btn btn-sm btn-ghost" data-nudge="cfgRightGain" data-delta="0.02">+0.02</button>
+                  </div>
+                  <span class="cal-info">ℹ️ Pengali tenaga motor kanan agar robot berjalan lurus sempurna.</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Speed & PID -->
+            <div class="cal-group">
+              <h3>🏎️ Kecepatan &amp; PID Line Follower</h3>
+              <div class="cal-grid cols-3">
+                <div class="field"><label>Base Speed</label><input type="number" id="cfgBaseSpeed" min="40" max="255" value="200" /><span class="cal-info">ℹ️ Kecepatan utama saat garis lurus.</span></div>
+                <div class="field"><label>Mid Speed (|e|≥2)</label><input type="number" id="cfgMidSpeed" min="30" max="255" value="135" /><span class="cal-info">ℹ️ Kecepatan saat tikungan sedang.</span></div>
+                <div class="field"><label>Sharp Speed (|e|≥3)</label><input type="number" id="cfgSharpSpeed" min="0" max="255" value="60" /><span class="cal-info">ℹ️ Kecepatan rem saat sudut tajam/zig-zag.</span></div>
+                <div class="field"><label>Search Speed</label><input type="number" id="cfgSearchSpeed" min="60" max="255" value="185" /><span class="cal-info">ℹ️ Kecepatan putar saat mencari garis yang hilang.</span></div>
+                <div class="field"><label>Kp (Lurus)</label><input type="number" id="cfgKp" step="1" min="0" max="300" value="45" /><span class="cal-info">ℹ️ Kekuatan koreksi belok di jalur lurus.</span></div>
+                <div class="field"><label>Kp Mid</label><input type="number" id="cfgKpMid" step="1" min="0" max="300" value="65" /><span class="cal-info">ℹ️ Kekuatan koreksi di tikungan sedang.</span></div>
+                <div class="field"><label>Kp Sharp</label><input type="number" id="cfgKpSharp" step="1" min="0" max="300" value="85" /><span class="cal-info">ℹ️ Kekuatan koreksi agresif di sudut tajam.</span></div>
+                <div class="field"><label>Kd</label><input type="number" id="cfgKd" step="1" min="0" max="500" value="150" /><span class="cal-info">ℹ️ Peredam osilasi agar robot tidak goyang/joget.</span></div>
+              </div>
+            </div>
+
+            <!-- U-Turn & Timing -->
+            <div class="cal-group">
+              <h3>🔄 Putar Balik 240° (U-Turn) &amp; Garis</h3>
+              <div class="cal-grid cols-3">
+                <div class="field"><label>U-Turn Speed</label><input type="number" id="cfgUturnSpeed" min="80" max="255" value="175" /><span class="cal-info">ℹ️ Kecepatan putar balik hingga 240° setelah api padam.</span></div>
+                <div class="field"><label>U-Turn Min (ms)</label><input type="number" id="cfgUturnMinMs" step="50" min="100" max="3000" value="750" /><span class="cal-info">ℹ️ Waktu minimum berputar melewati garis lama sebelum mencari garis balik.</span></div>
+                <div class="field"><label>U-Turn Max 240° (ms)</label><input type="number" id="cfgUturnMaxMs" step="50" min="400" max="5000" value="2400" /><span class="cal-info">ℹ️ Batas maksimal sapuan putar balik (~240°) sampai sensor tengah menemukan garis lagi.</span></div>
+                <div class="field">
+                  <label>Arah U-Turn</label>
+                  <select id="cfgUturnDir">
+                    <option value="1">Putar Kanan (CW)</option>
+                    <option value="-1">Putar Kiri (CCW)</option>
+                  </select>
+                  <span class="cal-info">ℹ️ Arah putaran robot saat berbalik menuju garis Start.</span>
+                </div>
+                <div class="field"><label>00000 Stop (ms)</label><input type="number" id="cfgAllBlackStopMs" step="50" min="150" max="3000" value="450" /><span class="cal-info">ℹ️ Jika 5 sensor membaca hitam (00000) selama waktu ini, robot berhenti. Perempatan (+) lewat &lt;150ms sehingga aman.</span></div>
+                <div class="field"><label>Lost Straight (ms)</label><input type="number" id="cfgLostStraightMs" step="10" min="50" max="2000" value="150" /><span class="cal-info">ℹ️ Lama tetap lurus saat melewati celah garis putus-putus.</span></div>
+                <div class="field"><label>Lost Turn (ms)</label><input type="number" id="cfgLostTurnMs" step="50" min="200" max="5000" value="1200" /><span class="cal-info">ℹ️ Batas waktu mencari garis di tikungan sebelum berhenti/zona henti.</span></div>
+                <div class="field">
+                  <label>Polaritas Garis</label>
+                  <select id="cfgBlackIsHigh">
+                    <option value="false">Garis Hitam = LOW</option>
+                    <option value="true">Garis Hitam = HIGH</option>
+                  </select>
+                  <span class="cal-info">ℹ️ Menentukan logika sensor garis saat membaca lakban hitam.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: LOGS -->
+        <div class="tab-pane" id="tab-logs">
+          <div class="log-toolbar">
+            <span class="hint">Log aktivitas real-time (visi kamera, transisi misi, kalibrasi)</span>
+            <button id="btnClearLog" class="btn btn-sm btn-ghost">Bersihkan Log</button>
+          </div>
+          <div id="logBox" class="log-box"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+  <script src="app.js?v=5"></script>
+</body>
+</html>
